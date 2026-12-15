@@ -6996,7 +6996,8 @@ build_conditional_expr (location_t colon_loc, tree ifexp, bool ifexp_bcp,
 	  tree target2 = TREE_TYPE (type2);
 	  if (FUNC_OR_METHOD_TYPE_P (target1)
 	      && FUNC_OR_METHOD_TYPE_P (target2)
-	      && targetm.comp_type_attributes (target1, target2) == 2)
+	      && (targetm.comp_type_attributes (target1, target2) == 2
+		  || targetm.comp_type_attributes (target2, target1) == 2))
 	    warning_at (colon_loc, OPT_Wcallconv_mismatch,
 			"conditional expression between pointers to functions "
 			"with different calling conventions");

@@ -9497,8 +9497,10 @@ C++ and Objective-C++, this also covers conversions and conditionals between
 pointers to member functions.  The conversion is still accepted;
 comparisons and explicit casts are not
 diagnosed.  On m68k AmigaOS the calling conventions differ when an argument
-is passed in a different register or on the stack instead.  This warning
-is enabled by default.
+is passed in a different register or on the stack instead, and when a
+pointer to an ordinary function is converted to a pointer to a
+@code{saveallregs} function, whose callers rely on it to preserve all
+registers.  This warning is enabled by default.
 
 @opindex Wno-incompatible-pointer-types
 @opindex Wincompatible-pointer-types

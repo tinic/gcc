@@ -65,9 +65,12 @@ void (*__stkinit_ref) (void) = __stkinit;
 }
 #endif
 
-/* TARGET_COMP_TYPE_ATTRIBUTES.  2 (nearly compatible, which the C front end
-   reports as -Wcallconv-mismatch) when two function types pass an argument
-   in different places, else 1.  Never 0, which would make the conversion
+/* TARGET_COMP_TYPE_ATTRIBUTES.  2 (nearly compatible, which the front ends
+   report as -Wcallconv-mismatch) when calling a function of type TYPE2
+   through a pointer to TYPE1 is wrong, else 1: when they pass an argument
+   in different places, or when TYPE1 is saveallregs and TYPE2 is not, so
+   that the caller would keep values in registers the function changes.
+   The other way around is fine.  Never 0, which would make the conversion
    an error.  An unprototyped type is called with the other type's
    arguments, as declared rather than as promoted.  */
 
@@ -76,6 +79,10 @@ amigaos_callconv_comp_type_attributes (const_tree type1, const_tree type2)
 {
   if (!FUNC_OR_METHOD_TYPE_P (type1) || !FUNC_OR_METHOD_TYPE_P (type2))
     return 1;
+
+  if (lookup_attribute ("saveallregs", TYPE_ATTRIBUTES (type1))
+      && !lookup_attribute ("saveallregs", TYPE_ATTRIBUTES (type2)))
+    return 2;
 
   const_tree args1 = TYPE_ARG_TYPES (type1);
   const_tree args2 = TYPE_ARG_TYPES (type2);

@@ -229,7 +229,7 @@ while (0)
   { "far",  0, 0, true, false, false, false, amigaos_handle_section_attribute, NULL }, \
   { "saveds", 0, 0, false, true, true, false, amigaos_handle_type_attribute, NULL }, \
   { "entrypoint", 0, 0, false, true, true, false, amigaos_handle_type_attribute, NULL }, \
-  { "saveallregs", 0, 0, false, true, true, false, amigaos_handle_type_attribute, NULL },
+  { "saveallregs", 0, 0, false, true, true, true, amigaos_handle_type_attribute, NULL },
 
 #define GOT_SYMBOL_NAME ""
 

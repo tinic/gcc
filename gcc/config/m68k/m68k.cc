@@ -222,6 +222,8 @@ extern void m68k_function_arg_advance (cumulative_args_t,
 				       const function_arg_info &);
 extern rtx m68k_function_arg (cumulative_args_t, const function_arg_info &);
 extern rtx m68k_static_chain_rtx (const_tree, bool);
+static const predefined_function_abi &m68k_fntype_abi (const_tree);
+static const predefined_function_abi &m68k_insn_callee_abi (const rtx_insn *);
 static bool m68k_cannot_force_const_mem (machine_mode mode, rtx x);
 static bool m68k_output_addr_const_extra (FILE *, rtx);
 static void m68k_init_sync_libfuncs (void) ATTRIBUTE_UNUSED;
@@ -404,6 +406,12 @@ m68k_use_by_pieces_infrastructure_p (unsigned HOST_WIDE_INT size,
 
 #undef TARGET_STATIC_CHAIN
 #define TARGET_STATIC_CHAIN m68k_static_chain_rtx
+
+#undef TARGET_FNTYPE_ABI
+#define TARGET_FNTYPE_ABI m68k_fntype_abi
+
+#undef TARGET_INSN_CALLEE_ABI
+#define TARGET_INSN_CALLEE_ABI m68k_insn_callee_abi
 
 #undef TARGET_LEGITIMATE_CONSTANT_P
 #define TARGET_LEGITIMATE_CONSTANT_P m68k_legitimate_constant_p
@@ -2395,13 +2403,152 @@ m68k_legitimize_call_address (rtx x)
   return replace_equiv_address (x, force_reg (Pmode, XEXP (x, 0)));
 }
 
-/* Likewise for sibling calls.  */
+/* The registers a saveallregs function returns its value in.  */
+
+enum m68k_saveallregs_value
+{
+  SAVEALLREGS_VOID,
+  SAVEALLREGS_D0,
+  SAVEALLREGS_D0_D1,
+  SAVEALLREGS_FP0,
+  SAVEALLREGS_FP0_D0_D1,
+  NUM_SAVEALLREGS_VALUES
+};
+
+/* The ABI of a call to a saveallregs function that returns its value in
+   VALUE.  The call clobbers those registers and the fixed ones, global
+   register variables included, and preserves all others.  INDIRECT is true
+   for a call through a pointer: that of a nested function points to a
+   trampoline, which loads the static chain before the function can save
+   that register.  */
+
+static const predefined_function_abi &
+m68k_saveallregs_abi (enum m68k_saveallregs_value value, bool indirect)
+{
+  unsigned int id = 1 + value + (indirect ? NUM_SAVEALLREGS_VALUES : 0);
+  STATIC_ASSERT (2 * NUM_SAVEALLREGS_VALUES < NUM_ABI_IDS);
+  predefined_function_abi &abi = function_abis[id];
+  if (!abi.initialized_p ())
+    {
+      HARD_REG_SET changed;
+      CLEAR_HARD_REG_SET (changed);
+      if (value != SAVEALLREGS_VOID && value != SAVEALLREGS_FP0)
+	SET_HARD_REG_BIT (changed, D0_REG);
+      if (value == SAVEALLREGS_D0_D1 || value == SAVEALLREGS_FP0_D0_D1)
+	SET_HARD_REG_BIT (changed, D0_REG + 1);
+      if (value == SAVEALLREGS_FP0 || value == SAVEALLREGS_FP0_D0_D1)
+	SET_HARD_REG_BIT (changed, FP0_REG);
+      if (indirect)
+	SET_HARD_REG_BIT (changed, STATIC_CHAIN_REGNUM);
+
+      changed |= fixed_reg_set;
+      abi.initialize (id, default_function_abi.full_reg_clobbers () & changed);
+    }
+  return abi;
+}
+
+/* Where a saveallregs function of type FNTYPE returns its value.
+   TARGET_FNTYPE_ABI must not depend on aggregate_value_p, which calls it,
+   so a value that may be returned in memory counts as returned both ways:
+   in its registers, and with its address in d0.  */
+
+static enum m68k_saveallregs_value
+m68k_saveallregs_value_regs (const_tree fntype)
+{
+  tree type = TREE_TYPE (fntype);
+  if (VOID_TYPE_P (type))
+    return SAVEALLREGS_VOID;
+
+  machine_mode mode = TYPE_MODE (type);
+  if (mode == BLKmode)
+    return SAVEALLREGS_D0;
+
+  rtx value = targetm.calls.function_value (type, fntype, true);
+  if (refers_to_regno_p (FP0_REG, value))
+    return (AGGREGATE_TYPE_P (type) || refers_to_regno_p (D0_REG, value)
+	    ? SAVEALLREGS_FP0_D0_D1 : SAVEALLREGS_FP0);
+  return (IN_RANGE (GET_MODE_SIZE (mode), 5, 8)
+	  ? SAVEALLREGS_D0_D1 : SAVEALLREGS_D0);
+}
+
+/* Implement TARGET_FNTYPE_ABI.  */
+
+static const predefined_function_abi &
+m68k_fntype_abi (const_tree fntype)
+{
+  if (!lookup_attribute ("saveallregs", TYPE_ATTRIBUTES (fntype)))
+    return default_function_abi;
+  return m68k_saveallregs_abi (m68k_saveallregs_value_regs (fntype), false);
+}
+
+/* Expand a call to the function at MEM, with SIZE bytes of arguments on the
+   stack and the result in VALUE, if not null.  If the function is a
+   saveallregs one, emit the call with its ABI in CALL_INSN_FUNCTION_USAGE
+   and return true, else do nothing and return false.  */
+
+bool
+m68k_expand_saveallregs_call (rtx value, rtx mem, rtx size)
+{
+  /* The function, or a MEM_REF of the pointer: see emit_call_1.  */
+  tree fn = MEM_EXPR (mem);
+  if (!fn || !FUNC_OR_METHOD_TYPE_P (TREE_TYPE (fn)))
+    return false;
+
+  const_tree fntype = TREE_TYPE (fn);
+  if (!lookup_attribute ("saveallregs", TYPE_ATTRIBUTES (fntype)))
+    return false;
+
+  bool indirect = TREE_CODE (fn) != FUNCTION_DECL;
+  unsigned int id
+    = m68k_saveallregs_abi (m68k_saveallregs_value_regs (fntype),
+			    indirect).id ();
+
+  rtx call = gen_rtx_CALL (VOIDmode, mem, size);
+  if (value)
+    call = gen_rtx_SET (value, call);
+  rtx_insn *insn = emit_call_insn (call);
+
+  rtx abi = gen_rtx_UNSPEC (VOIDmode, gen_rtvec (1, GEN_INT (id)),
+			    UNSPEC_CALLEE_ABI);
+  rtx *usage = &CALL_INSN_FUNCTION_USAGE (insn);
+  *usage = gen_rtx_EXPR_LIST (VOIDmode, gen_rtx_USE (VOIDmode, abi), *usage);
+
+  /* The ABI of an indirect call covers the usual static chain register.
+     It is another one if that holds an argument.  */
+  if (indirect)
+    {
+      unsigned int chain = m68k_static_chain_regno (fntype);
+      if (chain != STATIC_CHAIN_REGNUM && chain != INVALID_REGNUM)
+	clobber_reg (usage, gen_rtx_REG (Pmode, chain));
+    }
+  return true;
+}
+
+/* Implement TARGET_INSN_CALLEE_ABI, for calls that
+   m68k_expand_saveallregs_call emitted and all others.  */
+
+static const predefined_function_abi &
+m68k_insn_callee_abi (const rtx_insn *insn)
+{
+  for (rtx link = CALL_INSN_FUNCTION_USAGE (insn); link;
+       link = XEXP (link, 1))
+    {
+      rtx x = XEXP (link, 0);
+      if (GET_CODE (x) == USE
+	  && GET_CODE (XEXP (x, 0)) == UNSPEC
+	  && XINT (XEXP (x, 0), 1) == UNSPEC_CALLEE_ABI)
+	return function_abis[INTVAL (XVECEXP (XEXP (x, 0), 0, 0))];
+    }
+  return default_function_abi;
+}
 
 /* The hard register the target of the sibcall being expanded is loaded
    into when it cannot stay a direct branch.  TARGET_FUNCTION_OK_FOR_SIBCALL
    (m68k_is_ok_for_sibcall) picks a scratch address register that carries
    no argument of that call, right before expand_call sets the call up.  */
 int m68k_sibcall_target_regno = STATIC_CHAIN_REGNUM;
+
+/* Like m68k_legitimize_call_address, for sibling calls.  */
 
 rtx
 m68k_legitimize_sibcall_address (rtx x)

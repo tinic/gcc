@@ -8613,11 +8613,11 @@ callconv_fn_type (tree t)
   return FUNC_OR_METHOD_TYPE_P (t) ? t : NULL_TREE;
 }
 
-/* True if -Wcallconv-mismatch applies to TYPE1 and TYPE2: they designate
-   function types the target reports as nearly compatible
+/* True if -Wcallconv-mismatch applies to a conversion of TYPE2 to TYPE1:
+   they designate function types the target reports as nearly compatible
    (TARGET_COMP_TYPE_ATTRIBUTES returns 2), which C++ takes as the same
-   type, so a call through one can pass arguments where a function of the
-   other type does not read them.  */
+   type, so a call through TYPE1 can pass arguments where a function of
+   TYPE2 does not read them, or rely on registers it changes.  */
 
 static bool
 callconv_mismatch_p (tree type1, tree type2)
@@ -8678,7 +8678,8 @@ maybe_warn_callconv_mismatch (location_t loc, tree type1, tree type2,
   location_t key = get_pure_location (loc);
   bool known = !RESERVED_LOCATION_P (key);
   if ((known && callconv_locations && callconv_locations->get (key))
-      || !callconv_mismatch_p (type1, type2))
+      || !(callconv_mismatch_p (type1, type2)
+	   || (cond_p && callconv_mismatch_p (type2, type1))))
     return;
 
   /* A folded explicit cast retains its operand's function type.  Honor

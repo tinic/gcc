@@ -1549,6 +1549,9 @@ comp_type_attributes (const_tree type1, const_tree type2)
   /* As some type combinations - like default calling-convention - might
      be compatible, we have to call the target hook to get the final result.  */
   int target_ret = targetm.comp_type_attributes (type1, type2);
+  /* The target may allow a conversion in one direction only.  */
+  if (target_ret == 1)
+    target_ret = targetm.comp_type_attributes (type2, type1);
   if (target_ret == 0)
     return target_ret;
   if (strub_ret == 2 || target_ret == 2)
