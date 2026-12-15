@@ -2502,48 +2502,60 @@ m68k_saveallregs_call_p (const_tree fn)
 }
 
 /* Expand a call to the function at MEM, with SIZE bytes of arguments on the
-   stack and the result in VALUE, if not null.  If the function is a
-   saveallregs one, emit the call with its ABI in CALL_INSN_FUNCTION_USAGE
-   and return true, else do nothing and return false.  */
+   stack and the result in VALUE, if not null, if it changes other registers
+   than the default ABI says: a call to a saveallregs function, or one
+   through a pointer that changes a call-saved register if the function is a
+   nested one.  Record that in CALL_INSN_FUNCTION_USAGE and return true.
+   Do nothing and return false for any other call.  */
 
 bool
-m68k_expand_saveallregs_call (rtx value, rtx mem, rtx size)
+m68k_expand_special_call (rtx value, rtx mem, rtx size)
 {
   /* The function, or a MEM_REF of the pointer: see emit_call_1.  */
   tree fn = MEM_EXPR (mem);
-  if (!fn || !FUNC_OR_METHOD_TYPE_P (TREE_TYPE (fn))
-      || !m68k_saveallregs_call_p (fn))
+  if (!fn || !FUNC_OR_METHOD_TYPE_P (TREE_TYPE (fn)))
     return false;
 
   const_tree fntype = TREE_TYPE (fn);
-  bool indirect = TREE_CODE (fn) != FUNCTION_DECL;
-  unsigned int id
-    = m68k_saveallregs_abi (m68k_saveallregs_value_regs (fntype),
-			    indirect).id ();
+  bool saveallregs = m68k_saveallregs_call_p (fn);
+
+  /* A pointer to a nested function, which is never a method, points to a
+     trampoline.  It loads the static chain before the function can save
+     that register.  */
+  bool indirect = (TREE_CODE (fn) != FUNCTION_DECL
+		   && TREE_CODE (fntype) == FUNCTION_TYPE);
+  unsigned int chain = (indirect ? m68k_static_chain_regno (fntype)
+			: INVALID_REGNUM);
+  if (!saveallregs
+      && (chain == INVALID_REGNUM || call_used_or_fixed_reg_p (chain)))
+    return false;
 
   rtx call = gen_rtx_CALL (VOIDmode, mem, size);
   if (value)
     call = gen_rtx_SET (value, call);
   rtx_insn *insn = emit_call_insn (call);
 
-  rtx abi = gen_rtx_UNSPEC (VOIDmode, gen_rtvec (1, GEN_INT (id)),
-			    UNSPEC_CALLEE_ABI);
   rtx *usage = &CALL_INSN_FUNCTION_USAGE (insn);
-  *usage = gen_rtx_EXPR_LIST (VOIDmode, gen_rtx_USE (VOIDmode, abi), *usage);
-
-  /* The ABI of an indirect call covers the usual static chain register.
-     It is another one if that holds an argument.  */
-  if (indirect)
+  if (saveallregs)
     {
-      unsigned int chain = m68k_static_chain_regno (fntype);
-      if (chain != STATIC_CHAIN_REGNUM && chain != INVALID_REGNUM)
-	clobber_reg (usage, gen_rtx_REG (Pmode, chain));
+      unsigned int id
+	= m68k_saveallregs_abi (m68k_saveallregs_value_regs (fntype),
+				indirect).id ();
+      rtx abi = gen_rtx_UNSPEC (VOIDmode, gen_rtvec (1, GEN_INT (id)),
+				UNSPEC_CALLEE_ABI);
+      *usage = gen_rtx_EXPR_LIST (VOIDmode, gen_rtx_USE (VOIDmode, abi),
+				  *usage);
     }
+
+  /* The ABI of an indirect saveallregs call covers the usual static chain
+     register.  It is another one if that holds an argument.  */
+  if (chain != INVALID_REGNUM && chain != STATIC_CHAIN_REGNUM)
+    clobber_reg (usage, gen_rtx_REG (Pmode, chain));
   return true;
 }
 
 /* Implement TARGET_INSN_CALLEE_ABI, for calls that
-   m68k_expand_saveallregs_call emitted and all others.  */
+   m68k_expand_special_call emitted and all others.  */
 
 static const predefined_function_abi &
 m68k_insn_callee_abi (const rtx_insn *insn)
@@ -8507,7 +8519,8 @@ m68k_sched_indexed_address_bypass_p (rtx_insn *pro, rtx_insn *con)
 /* We generate a two-instructions program at M_TRAMP :
 	movea.l &CHAIN_VALUE,%a0
 	jmp FNADDR
-   where %a0 is the static chain register of FNDECL.  */
+   where %a0 stands for the static chain register of FNDECL, which can also
+   be a data register.  */
 
 static void
 m68k_trampoline_init (rtx m_tramp, tree fndecl, rtx chain_value)
@@ -8516,10 +8529,13 @@ m68k_trampoline_init (rtx m_tramp, tree fndecl, rtx chain_value)
   rtx mem;
   int chain_regno = REGNO (targetm.calls.static_chain (fndecl, false));
 
-  gcc_assert (ADDRESS_REGNO_P (chain_regno));
+  gcc_assert (INT_REGNO_P (chain_regno));
 
+  /* movea.l #chain,An or move.l #chain,Dn.  */
   mem = adjust_address (m_tramp, HImode, 0);
-  emit_move_insn (mem, GEN_INT(0x207C + ((chain_regno-8) << 9)));
+  emit_move_insn (mem, GEN_INT ((ADDRESS_REGNO_P (chain_regno)
+				 ? 0x207C : 0x203C)
+				+ ((chain_regno & 7) << 9)));
   mem = adjust_address (m_tramp, SImode, 2);
   emit_move_insn (mem, chain_value);
 

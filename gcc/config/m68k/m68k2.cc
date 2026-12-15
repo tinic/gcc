@@ -899,17 +899,21 @@ m68k_handle_type_attribute (tree *node, tree name, tree args, int flags ATTRIBUT
 
 /* The register of the static chain of a function of type FNTYPE, or
    INVALID_REGNUM if there is none left.  It is the first of
-   STATIC_CHAIN_REGNUM, a0, a1, a2, a3 and a6 that no argument of the
-   function takes, as its type places them: __asm bindings with every
+   STATIC_CHAIN_REGNUM, a0, a1, d1, d0, a2, a3 and a6 that no argument of
+   the function takes, as its type places them: __asm bindings with every
    register they span, -mregparm registers and the struct value register.
    A call through a trampoline places the arguments by the type alone, so
-   the chain must not move them.  */
+   the chain must not move them.
+
+   a2, a3 and a6 come last because a trampoline overwrites the caller's
+   value in them: see m68k_expand_special_call.  */
 
 unsigned int
 m68k_static_chain_regno (const_tree fntype)
 {
   static const int candidates[] = {
-    STATIC_CHAIN_REGNUM, A0_REG, A1_REG, A0_REG + 2, A0_REG + 3, A0_REG + 6
+    STATIC_CHAIN_REGNUM, A0_REG, A1_REG, D0_REG + 1, D0_REG,
+    A0_REG + 2, A0_REG + 3, A0_REG + 6
   };
   struct m68k_args cum;
 
@@ -935,7 +939,7 @@ m68k_static_chain_rtx (const_tree fndecl_or_type,
 			       ? TREE_TYPE (fndecl_or_type) : fndecl_or_type);
   if (regno == INVALID_REGNUM)
     {
-      error ("no address register is free for the static chain");
+      error ("no register is free for the static chain");
       regno = STATIC_CHAIN_REGNUM;
     }
   return gen_rtx_REG (Pmode, regno);
