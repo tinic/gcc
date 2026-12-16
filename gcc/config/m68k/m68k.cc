@@ -70,6 +70,7 @@ along with GCC; see the file COPYING3.  If not see
 #include "builtins.h"
 #include "rtl-iter.h"
 #include "toplev.h"
+#include "langhooks.h"
 #include "df.h"
 #include "cfgloop.h"
 
@@ -189,6 +190,8 @@ static void m68k_override_options_after_change (void);
 static void m68k_optimization_defaults (void);
 static rtx find_addr_reg (rtx);
 static const char *singlemove_string (rtx *);
+static bool m68k_can_output_mi_thunk (const_tree, HOST_WIDE_INT,
+				      HOST_WIDE_INT, const_tree);
 static void m68k_output_mi_thunk (FILE *, tree, HOST_WIDE_INT,
 					  HOST_WIDE_INT, tree);
 static rtx m68k_struct_value_rtx (tree, int);
@@ -284,7 +287,7 @@ m68k_preferred_doloop_mode (machine_mode mode);
 #undef TARGET_ASM_OUTPUT_MI_THUNK
 #define TARGET_ASM_OUTPUT_MI_THUNK m68k_output_mi_thunk
 #undef TARGET_ASM_CAN_OUTPUT_MI_THUNK
-#define TARGET_ASM_CAN_OUTPUT_MI_THUNK hook_bool_const_tree_hwi_hwi_const_tree_true
+#define TARGET_ASM_CAN_OUTPUT_MI_THUNK m68k_can_output_mi_thunk
 
 #undef TARGET_ASM_FILE_START_APP_OFF
 #define TARGET_ASM_FILE_START_APP_OFF true
@@ -2482,6 +2485,22 @@ m68k_fntype_abi (const_tree fntype)
   return m68k_saveallregs_abi (m68k_saveallregs_value_regs (fntype), false);
 }
 
+/* Whether a call to FN, a function or a MEM_REF of a pointer to one, can rely
+   on it being a saveallregs function.
+
+   C++ takes a pointer to a saveallregs function and one to an ordinary
+   function as the same type: the two share template instances, and a
+   function without the attribute can override a virtual one that has it.
+   So the type of a pointer counts only in C, and not in link-time
+   optimization, which can mix both languages.  */
+
+static bool
+m68k_saveallregs_call_p (const_tree fn)
+{
+  return (lookup_attribute ("saveallregs", TYPE_ATTRIBUTES (TREE_TYPE (fn)))
+	  && (TREE_CODE (fn) == FUNCTION_DECL || lang_GNU_C ()));
+}
+
 /* Expand a call to the function at MEM, with SIZE bytes of arguments on the
    stack and the result in VALUE, if not null.  If the function is a
    saveallregs one, emit the call with its ABI in CALL_INSN_FUNCTION_USAGE
@@ -2492,13 +2511,11 @@ m68k_expand_saveallregs_call (rtx value, rtx mem, rtx size)
 {
   /* The function, or a MEM_REF of the pointer: see emit_call_1.  */
   tree fn = MEM_EXPR (mem);
-  if (!fn || !FUNC_OR_METHOD_TYPE_P (TREE_TYPE (fn)))
+  if (!fn || !FUNC_OR_METHOD_TYPE_P (TREE_TYPE (fn))
+      || !m68k_saveallregs_call_p (fn))
     return false;
 
   const_tree fntype = TREE_TYPE (fn);
-  if (!lookup_attribute ("saveallregs", TYPE_ATTRIBUTES (fntype)))
-    return false;
-
   bool indirect = TREE_CODE (fn) != FUNCTION_DECL;
   unsigned int id
     = m68k_saveallregs_abi (m68k_saveallregs_value_regs (fntype),
@@ -6747,6 +6764,18 @@ output_sibcall (rtx x)
     return m68k_symbolic_jump;
   else
     return "jmp %a0";
+}
+
+/* Implement TARGET_ASM_CAN_OUTPUT_MI_THUNK.  m68k_output_mi_thunk changes d0
+   and the static chain register.  The thunk of a saveallregs function has to
+   be one too, which the middle end makes as any other function.  */
+
+static bool
+m68k_can_output_mi_thunk (const_tree, HOST_WIDE_INT, HOST_WIDE_INT,
+			  const_tree function)
+{
+  return !lookup_attribute ("saveallregs",
+			    TYPE_ATTRIBUTES (TREE_TYPE (function)));
 }
 
 static void
