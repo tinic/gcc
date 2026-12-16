@@ -2,7 +2,7 @@
 /* { dg-additional-options "-Wno-callconv-mismatch" } */
 /* The caller of a saveallregs function keeps values in the registers that
    the function gives back, and only in those.  Each function overwrites
-   d0-d7/a0-a3, and so does a function it calls.  */
+   d0-d7/a0-a3 and, with an FPU, fp0-fp7, and so does a function it calls.  */
 
 extern void abort (void);
 
@@ -10,11 +10,24 @@ __attribute__ ((used, externally_visible)) unsigned long junk[13] = {
   ~0UL, ~1UL, ~2UL, ~3UL, ~4UL, ~5UL, ~6UL, ~7UL, ~8UL, ~9UL, ~10UL, ~11UL, ~12UL
 };
 
+#ifdef __HAVE_68881__
+#define CLOBBER_FP							\
+  __asm__ volatile ("fmovem.x _fp_junk,%%fp0-%%fp7"			\
+		    ::: "fp0", "fp1", "fp2", "fp3", "fp4", "fp5",	\
+		      "fp6", "fp7")
+__attribute__ ((used, externally_visible)) long double fp_junk[8] = {
+  -1, -2, -3, -4, -5, -6, -7, -8
+};
+#else
+#define CLOBBER_FP
+#endif
+
 /* Not a4, which -fbaserel reserves.  */
 #define CLOBBER							\
   __asm__ volatile ("movem.l _junk,%%d0-%%d7/%%a0-%%a3"		\
 		    ::: "d0", "d1", "d2", "d3", "d4", "d5", "d6",	\
-		      "d7", "a0", "a1", "a2", "a3", "memory")
+		      "d7", "a0", "a1", "a2", "a3", "memory");		\
+  CLOBBER_FP
 
 #define NOIPA __attribute__ ((noipa))
 #define SAR NOIPA __saveallregs
@@ -58,6 +71,18 @@ fbig (int n)
   return buf[n];
 }
 
+/* Likewise, with a frame pointer, which alloca needs.  */
+SAR int
+fbig_alloca (int n)
+{
+  volatile char buf[40000];
+  volatile char *p = __builtin_alloca (n);
+  CLOBBER;
+  buf[n] = p[1] = 1;
+  plain ();
+  return buf[n];
+}
+
 /* Has ten values live across CALL, more than there are call-saved data or
    address registers alone, and checks them and that CALL returns true.  */
 #define TEST(NAME, CALL)						\
@@ -95,11 +120,40 @@ TEST (t_s12, fs12 ().c == g)
 TEST (t_s12_ignored, (fs12 (), 1))
 TEST (t_args, fargs (1, 2, p) == 104)
 TEST (t_big, fbig (39999) == 1)
+TEST (t_big_alloca, fbig_alloca (100) == 1)
 
 __saveallregs void (*volatile pv) (void) = fv;
 __saveallregs struct s8 (*volatile ps8) (void) = fs8;
 TEST (t_indirect, (pv (), 1))
 TEST (t_indirect_s8, ps8 ().a == g)
+
+#ifdef __HAVE_68881__
+/* Likewise with eight values live in FP registers.  */
+#define TEST_FP(NAME, CALL)						\
+NOIPA void								\
+NAME (double *x)							\
+{									\
+  double a = x[0] + 1, b = x[1] + 1, c = x[2] + 1, d = x[3] + 1;	\
+  double e = x[4] + 1, f = x[5] + 1, g = x[6] + 1, h = x[7] + 1;	\
+  __asm__ ("" : "+f" (a), "+f" (b), "+f" (c), "+f" (d));		\
+  __asm__ ("" : "+f" (e), "+f" (f), "+f" (g), "+f" (h));		\
+  if (!(CALL))								\
+    abort ();								\
+  if (a != 1 || b != 2 || c != 3 || d != 4				\
+      || e != 5 || f != 6 || g != 7 || h != 8)				\
+    abort ();								\
+}
+
+TEST_FP (t_fp_void, (fv (), 1))
+TEST_FP (t_fp_int, fi () != 0)
+TEST_FP (t_fp_double, fd () != 0)
+TEST_FP (t_fp_double_ignored, (fd (), 1))
+TEST_FP (t_fp_cfloat, fcf () != 0)
+TEST_FP (t_fp_s12, fs12 ().c != 0)
+TEST_FP (t_fp_big, fbig (39999) == 1)
+TEST_FP (t_fp_big_alloca, fbig_alloca (100) == 1)
+TEST_FP (t_fp_indirect, (pv (), 1))
+#endif
 
 /* An ordinary function through an ordinary pointer keeps nothing, also
    when the pointer was a saveallregs one.  */
@@ -113,11 +167,12 @@ TEST (t_cast, (((void (*) (void)) pcast) (), 1))
 NOIPA void
 call_nested (__saveallregs void (*f) (void))
 {
-  register long a __asm ("d0");
+  register long in_d0 __asm ("d0");
   long v[4] = { 1, 2, 3, 4 };
   long *p = v, *q = v + 1;
   __asm__ ("" : "+a" (p), "+a" (q));
-  __asm__ ("moveq #7,%0" : "=d" (a));
+  __asm__ ("moveq #7,%0" : "=d" (in_d0));
+  long a = in_d0;
   f ();
   if (a != 7 || *p != 1 || *q != 2)
     abort ();
@@ -188,9 +243,22 @@ main (void)
   RUN (t_s12_ignored);
   RUN (t_args);
   RUN (t_big);
+  RUN (t_big_alloca);
   RUN (t_indirect);
   RUN (t_indirect_s8);
   RUN (t_cast);
+#ifdef __HAVE_68881__
+  static double x[] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+  t_fp_void (x);
+  t_fp_int (x);
+  t_fp_double (x);
+  t_fp_double_ignored (x);
+  t_fp_cfloat (x);
+  t_fp_s12 (x);
+  t_fp_big (x);
+  t_fp_big_alloca (x);
+  t_fp_indirect (x);
+#endif
 #ifndef NO_TRAMPOLINES
   t_nested ();
 #endif
